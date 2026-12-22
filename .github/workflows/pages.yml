@@ -1,0 +1,51 @@
+name: Verify and publish demo
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Exercise editor in Chrome
+        run: |
+          npm run preview -- --host 127.0.0.1 --port 5199 --strictPort &
+          curl --retry 8 --retry-all-errors --retry-delay 1 -fsS http://127.0.0.1:5199/schemaflow/ > /dev/null
+          npx playwright test tests/editor.spec.mjs
+      - name: Validate generated SQL
+        run: |
+          docker run --rm -d --name pg --network none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16
+          trap 'docker stop pg' EXIT
+          for i in {1..30}; do
+            docker exec pg pg_isready -h 127.0.0.1 -U postgres && break
+            sleep 1
+          done
+          node tests/postgres.mjs > "$RUNNER_TEMP/check.sql"
+          docker exec -i pg psql -U postgres -v ON_ERROR_STOP=1 < "$RUNNER_TEMP/check.sql"
+      - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: dist
+  publish:
+    needs: verify
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@v5
